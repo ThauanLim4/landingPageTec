@@ -55,6 +55,8 @@ export const SHOPEE_ERROR_CODES = {
 export class ShopeeApiError extends Error {
   public readonly status: number;
   public readonly code?: number;
+  public readonly path?: (string | number)[];
+  public readonly extensions?: Record<string, unknown>;
   public readonly isRateLimit: boolean;
   public readonly isAuthError: boolean;
 
@@ -62,12 +64,16 @@ export class ShopeeApiError extends Error {
     message,
     status = 500,
     code,
+    path,
+    extensions,
     isRateLimit = false,
     isAuthError = false,
   }: {
     message: string;
     status?: number;
     code?: number;
+    path?: (string | number)[];
+    extensions?: Record<string, unknown>;
     isRateLimit?: boolean;
     isAuthError?: boolean;
   }) {
@@ -75,6 +81,8 @@ export class ShopeeApiError extends Error {
     this.name = "ShopeeApiError";
     this.status = status;
     this.code = code;
+    this.path = path;
+    this.extensions = extensions;
     this.isRateLimit = isRateLimit;
     this.isAuthError = isAuthError;
   }
@@ -227,12 +235,23 @@ export async function shopeeGraphQLRequest<T = unknown>({
     if (json.errors && json.errors.length > 0) {
       const firstError = json.errors[0];
       const code = firstError.extensions?.code;
+      const path = firstError.path;
+      const extensions = firstError.extensions;
+
+      // Diagnóstico: preservar mensagem, path e extensions sem expor credenciais.
+      const diagnosticDetail = {
+        message: firstError.message,
+        path,
+        extensions,
+      };
 
       if (code === SHOPEE_ERROR_CODES.RATE_LIMIT) {
         throw new ShopeeApiError({
           message: `Shopee API rate limit (code 10030): ${firstError.message}`,
           status: 429,
           code,
+          path,
+          extensions,
           isRateLimit: true,
         });
       }
@@ -244,14 +263,18 @@ export async function shopeeGraphQLRequest<T = unknown>({
           message: `Shopee API auth error (code ${code}): ${firstError.message}`,
           status: 401,
           code,
+          path,
+          extensions,
           isAuthError: true,
         });
       }
 
       throw new ShopeeApiError({
-        message: `Shopee GraphQL error: ${firstError.message}`,
+        message: `Shopee GraphQL error: ${JSON.stringify(diagnosticDetail)}`,
         status: 400,
         code,
+        path,
+        extensions,
       });
     }
 
