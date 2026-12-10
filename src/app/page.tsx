@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState } from "react";
 import Hero from "@/components/Hero";
 import Categories from "@/components/Categories";
 import ProductGrid from "@/components/ProductGrid";
+import ShopeeProductCard from "@/components/ShopeeProductCard";
 import { useProductViewer } from "@/components/ProductViewerProvider";
+import { useShopeeProducts } from "@/lib/shopee/hooks";
 import { CATEGORIES, shuffle } from "@/lib/products";
 import type { Product } from "@/lib/products";
 
@@ -37,6 +39,10 @@ export default function HomePage() {
     setAllProducts(shuffle([...ordered]));
   }, [ordered]);
 
+  // Busca produtos da Shopee via API Route do próprio projeto (server-side).
+  const { products: shopeeProducts, loading: shopeeLoading, error: shopeeError } =
+    useShopeeProducts({ keyword: "eletrônicos", page: 1, limit: 10, sortType: 5 });
+
   return (
     <main>
       <Hero />
@@ -62,6 +68,40 @@ export default function HomePage() {
           }}
         />
       </section>
+
+      {shopeeProducts.length > 0 || shopeeLoading || shopeeError ? (
+        <section
+          id="sectionShopeeOffers"
+          className="mx-auto flex max-w-page flex-col items-center gap-section py-12 sm:py-[75px] bg-black4/50"
+        >
+          <h2 className="my-section text-center text-[26px] font-bold leading-tight text-white1 sm:text-[40px] lg:text-[45px]">
+            Ofertas da Shopee
+          </h2>
+
+          {shopeeError && (
+            <p className="text-center text-white1/60 text-sm mb-6">
+              {shopeeError}
+            </p>
+          )}
+
+          {!shopeeError && shopeeLoading ? (
+            <p className="text-center text-white1/60 text-sm">
+              Carregando ofertas da Shopee...
+            </p>
+          ) : (
+            <div
+              className="grid w-full grid-cols-1 justify-items-center gap-5 sm:grid-cols-3 sm:gap-section lg:grid-cols-5"
+            >
+              {shopeeProducts.map((product) => (
+                <ShopeeProductCard
+                  key={product.externalId ?? product.id}
+                  product={product}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
     </main>
   );
 }

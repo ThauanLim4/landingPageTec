@@ -1,0 +1,518 @@
+================================================================================
+RELATORIO TECNICO - Auditoria das APIs de Marketplaces (ByteStore Promos)
+================================================================================
+
+Data: 10/12/2026
+Projeto: ByteStore Promos (https://bytestorepromos.vercel.app/)
+Marketplaces analisados: Mercado Livre, Shopee, AliExpress
+Status: Pesquisa apenas - nenhum arquivo do projeto modificado,
+       nenhuma dependencia instalada, nenhum commit realizado.
+
+================================================================================
+1. DOCUMENTACAO OFICIAL CONSULTADA
+================================================================================
+
+--- MERCADO LIVRE (Mercado Libre) ---
+Recurso                          URL
+-------------------------------- ---------------------------------------------------------------
+DevCenter / portal de APIs       https://developers.mercadolivre.com.br
+Busca de itens (listings)        https://developers.mercadolivre.com.br/pt_br/itens-e-buscas
+Buscador de produtos (catalogo)  https://developers.mercadolivre.com.br/pt_br/buscador-de-produtos
+Autenticacao e Autorizacao (OAuth) https://developers.mercadolivre.com.br/pt_br/autenticacao-e-autorizacao
+Criacao de aplicacao             https://developers.mercadolivre.com.br/pt_br/crie-uma-aplicacao-no-mercado-livre
+Base da API REST                 https://api.mercadolibre.com
+
+--- SHOPEE (Open Platform / Afiliados) ---
+Recurso                          URL
+-------------------------------- ---------------------------------------------------------------
+Shopee Open Platform (docs)      https://open.shopee.com
+Referencia v2.product.search_item https://open.shopee.com/documents/v2/v2.product.search_item?module=89&type=1
+Guia de autorizacao (OAuth)      https://open.shopee.com/developer-guide/20
+Shopee Affiliate Open API (GraphQL)
+                                 https://open-api.affiliate.shopee.<regiao>/graphql
+                                 (regioes: co.th, sg, com.my, co.id, vn, ph, com.br, tw)
+
+--- ALIEXPRESS (Open Platform) ---
+Recurso                          URL
+-------------------------------- ---------------------------------------------------------------
+Portal/Open Platform             https://openservice.aliexpress.com
+Getting Started                  https://openservice.aliexpress.com/doc/doc.htm
+API Reference                    https://openservice.aliexpress.com/doc/api.htm
+Especificacao affiliate.product.query
+                                 https://openservice.aliexpress.com/handler/share/apidoc/getApi.json?cid=21038&path=aliexpress.affiliate.product.query
+Guia de assinatura (sign/HMAC)   https://developers.aliexpress.com/doc.htm?docId=107468&docType=1
+
+NOTA DE METODO DE PESQUISA:
+Paginas do Shopee (open.shopee.com) e do AliExpress (openservice.aliexpress.com)
+sao renderizadas por JavaScript e nao retornam conteúdo via leitura direta.
+As informacoes delas foram obtidas por meio de especificacoes oficiais expostas
+(OpenAPI do afiliado Shopee e JSON getApi.json da AliExpress) e buscas
+direcionadas a documentacao publica. Nenhum endpoint foi presumido.
+
+================================================================================
+2. RECURSOS DISPONIVEIS EM CADA API
+================================================================================
+
+--------------------------------------------------------------------------------
+2.1 MERCADO LIVRE
+--------------------------------------------------------------------------------
+
+AUTENTICACAO: OAuth 2.0 (Authorization Code Grant com suporte a PKCE).
+  - GET https://auth.mercadolivre.com.br/authorization?response_type=code&client_id=...&redirect_uri=...
+  - POST https://api.mercadolibre.com/oauth/token (troca 'code' por access_token + refresh_token)
+  - access_token expira em 6 horas (expires_in: 21600).
+  - refresh_token eh de uso unico, valido por 6 meses, deve ser rotacionado a cada renovacao.
+  - Header das chamadas: Authorization: Bearer <access_token>.
+
+BUSCA DE PRODUTOS:
+  - GET /sites/{SITE_ID}/search?q=...  -> itens ativos das listagens publicas (com preco).
+    Suporta filtros (category, shipping_cost=free, seller_id, nickname) e ordenacao
+    (sort=price_asc, etc.). Pagina via offset/limit (padrao 50, maximo 100).
+  - GET /products/search  -> buscador do catalogo (produtos consolidados, nao anuncios individuais).
+    Requer access_token. Parametros: site_id, status, q ou product_identifier (GTIN/EAN),
+    domain_id, offset, limit. NAO retorna preco nem vendedor - apenas id, name,
+    atributos estruturados e pictures. Util para normalizacao de especificacoes,
+    nao para vitrine de ofertas.
+  - GET /items/{ITEM_ID}  -> detalhe do item (preco, original_price, base_price,
+    sold_quantity, pictures, category_id, seller_id, last_updated, etc.).
+  - GET /items/bulk?ids=...  -> consulta de multiplos itens (maximo 20).
+    Substitui o descontinuado /items?ids=.
+  - GET /sites/{SITE_ID}/categories  -> arvore de categorias.
+
+DETALHES DO ITEM (campos reais documentados via /items/bulk e /items):
+  id, site_id, title, subtitle, seller_id, category_id, official_store_id,
+  price, base_price, original_price, currency_id, initial_quantity,
+  available_quantity, sale_terms, automatic_relist, date_created, last_updated,
+  health, pictures, sold_quantity (pagina de detalhes do front).
+
+LINKS DE AFILIADOS:
+  NAO ha API publica documentada equivalente ao ?tag= da Amazon.
+  O mecanismo oficial e o portal manual afiliados.mercadolivre.com.br
+  (parceiros: partners.mercadolivre.com.br).
+  Existe um endpoint nao documentado POST /affiliate-program/api/v2/affiliates/createLink
+  citado em materiais de terceiros (n8n), mas nao e API oficial documentada -
+  tratar como indisponivel para integracao segura.
+
+ACESSO PUBLICO VS CONTA: busca de itens publica (documentada com token nos exemplos);
+catalogo e operacoes de vendedor exigem conta/aplicativo aprovado e OAuth.
+
+--------------------------------------------------------------------------------
+2.2 SHOPEE
+--------------------------------------------------------------------------------
+
+DUAS CAMADAS DISTINTAS:
+  1. Open Platform (vendedor): REST https://open.shopee.com/api/v2/...,
+     OAuth 2.0 (chave de API do vendedor), token precisa renovacao periodica.
+     Exemplo: v2.product.search_item (GET /api/v2/product/search_item) busca
+     produtos DA PROPRIA LOJA do vendedor - responde item_id_list[], total_count,
+     next_offset. NAO serve para busca publica/catalogo de concorrentes.
+  2. Affiliate Open API (afiliados): GraphQL em
+     https://open-api.affiliate.shopee.<regiao>/graphql (inclui com.br).
+     Autenticacao via App ID + App Secret com assinatura HMAC-SHA256.
+
+BUSCA DE PRODUTOS (afiliados):
+  - Consulta productOfferV2(listType, keyword, sortType, ...).
+  - Limite de 500 resultados por consulta; paginacao necessaria para volumes maiores.
+  - sortType: 1=Relevancia, 2=Vendas, 3=Preco alto->baixo, 4=Preco baixo->alto,
+    5=Comissao alta->baixo (recomendado para afiliados).
+  - Filtros aplicaveis client-side (exemplo da documentacao oficial da Open API):
+    minSales, minRating, minCommissionRate.
+
+DETALHES DO PRODUTO: os campos vem dentro do proprio resultado de productOfferV2
+(nao ha endpoint separado de "detalhe" amplamente documentado para consulta
+publica de terceiros).
+
+CAMPOS TPICOS DO PRODUTO AFILIADO (Open API):
+  itemId, itemTitle, itemPrice, itemOriginalPrice (quando houver), discount,
+  commissionRate, image, images, shopId, shopName, productLink (URL do produto),
+  shortLink / promotionLink (link de afiliado gerado via generateBatchShortLink
+  com subId), soldCount, rating, reviewCount, categoryId, categoryName.
+
+GERACAO DE LINK AFILIADO: generateBatchShortLink - gera links curtos rastreaveis
+(subId), limitada a 5 subIds por lote na documentacao de exemplo.
+
+LIMITACOES: v2.product.search_item exige autorizacao do vendedor (nao e busca
+publica). A API de afiliados exige cadastro no programa de afiliados e
+App ID/Secret aprovados. Taxa de erro 10030 (rate limit de IP) documentada.
+
+--------------------------------------------------------------------------------
+2.3 ALIEXPRESS
+--------------------------------------------------------------------------------
+
+PLATAFORMA: AliExpress Open Platform (openservice.aliexpress.com).
+Protocolo TOP/GOP, requisicoes GET/POST, assinatura HMAC (sign_method, sign).
+
+AUTENTICACAO (parametros comuns obrigatorios): app_key (App ID), timestamp,
+sign_method, sign (assinatura HMAC). access_token eh opcional (necessario para
+alguns escopos/endpoints de usuario).
+
+BUSCA DE PRODUTOS: aliexpress.affiliate.product.query
+  - Metodo: GET/POST
+  - Entrada (documentada): keywords, category_ids, fields, min_sale_price (centavos),
+    max_sale_price (centavos), page_no (padrao 1), page_size (padrao 50, MAXIMO 50),
+    platform_product_type (ALL, PLAZA, TMALL), sort (SALE_PRICE_ASC,
+    SALE_PRICE_DESC, LAST_VOLUME_ASC, LAST_VOLUME_DESC), target_currency (inclui BRL),
+    target_language, tracking_id, promotion_name.
+  - Saida (documentada, resp_result.result):
+    Paginacao: current_page_no, current_record_count, total_page_no, total_record_count.
+    Produtos (products[]): product_id, sku_id, product_title,
+    product_main_image_url, product_small_image_urls[], sale_price,
+    sale_price_currency, app_sale_price, app_sale_price_currency, original_price,
+    original_price_currency, discount (ex. "50%"), commission_rate (ex. "3.5%"),
+    hot_product_commission_rate, relevant_market_commission_rate,
+    evaluate_rate (ex. "92.1%"), lastest_volume (vendas nos ultimos 30 dias),
+    first_level_category_id/name, second_level_category_id/name, shop_id,
+    shop_name, shop_url, product_detail_url (NAO e link de promocao),
+    promotion_link (LINK DE AFILIADO, ex. http://s.click.aliexpress.com/e/xxxxx),
+    product_video_url, promo_code_info (codigo de cupom, datas, valor),
+    ship_to_days, tax.
+
+DETALHES DE PRODUTO: nao ha endpoint separado de "detalhe" para consulta publica;
+os dados vem do product.query. NAO ha confirmacao de campo de avaliacao
+(rating/reviewCount) nem seller estruturado alem de shop_name/shop_id/shop_url.
+
+ACESSO PUBLICO VS CONTA: exige app_key/assinatura - nao e totalmente publico;
+depende de cadastro e aprovacao no programa de afiliados da AliExpress.
+
+================================================================================
+3. COMPARACAO TECNICA DAS TRES PLATAFORMAS
+================================================================================
+
+Funcionalidade          | Mercado Livre     | Shopee            | AliExpress
+------------------------+-------------------+-------------------+-------------------
+Tecnologia              | REST              | REST (vendedor) + GraphQL (afiliados) | REST/TOP (GET/POST com HMAC)
+Autenticacao            | OAuth 2.0 (Auth Code + PKCE), Bearer token | API Key vendedor (OAuth) / App ID + Secret + HMAC-SHA256 (afiliados) | app_key + timestamp + sign (HMAC) + access_token opcional
+Endpoint de busca       | GET /sites/{SITE_ID}/search | GraphQL productOfferV2 (afiliados) / GET /api/v2/product/search_item (só loja propria) | aliexpress.affiliate.product.query
+Endpoint de detalhes    | GET /items/{ITEM_ID} | (dentro do resultado do GraphQL) | (dentro de product.query)
+Preco                   | price, original_price, base_price, currency_id | itemPrice, itemOriginalPrice | sale_price, original_price, app_sale_price (+ target currency)
+Preco anterior/desconto | original_price; desconto calculavel | itemOriginalPrice; discount | original_price; discount (string %)
+Imagens                 | pictures[] (url)  | image, images     | product_main_image_url, product_small_image_urls[]
+Avaliacao/reviews       | (nao confirmado no catalogo; reputacao vendedor existe) | rating, reviewCount (afiliados) | evaluate_rate (nao confirmado como contagem)
+Qtde vendida            | sold_quantity     | soldCount         | lastest_volume (ultimos 30d)
+Vendedor/loja           | seller_id, official_store_id | shopId, shopName | shop_id, shop_name, shop_url
+Categorias/filtros      | GET /sites/{SITE_ID}/categories, filtros de busca | categoryId; filtros client-side | category_ids, first/second_level_category_*
+Paginacao               | offset/limit (max 100) | paginacao GraphQL; limite 500/consulta | page_no/page_size (max 50)
+Link de afiliado        | NAO tem API publica documentada | generateBatchShortLink (subId) | promotion_link direto na resposta
+Situacao de acesso      | Documentada; exige app + OAuth | Documentada; afiliados exigem aprovacao | Documentada; exige app_key e aprovacao de afiliado
+Classificacao afiliado  | Indisponível (nao documentada) | Disponível e documentada | Disponível e documentada
+
+LEGENDA:
+Disponível e documentada / Documentada, mas depende de aprovacao /
+Nao confirmada / Indisponivel.
+
+================================================================================
+4. EXEMPLOS REAIS DE REQUISICOES E RESPOSTAS DOCUMENTADAS
+================================================================================
+
+--------------------------------------------------------------------------------
+4.1 MERCADO LIVRE - busca de itens (listings)
+--------------------------------------------------------------------------------
+GET https://api.mercadolibre.com/sites/MLB/search?q=smartphone&limit=10
+Authorization: Bearer <ACCESS_TOKEN>
+
+Resposta (resumo): results[] com id, title, price, currency_id, seller_id,
+category_id, thumbnail, permalink, sold_quantity, available_quantity,
+condition, listing_type_id; paging { total, offset, limit }.
+
+--------------------------------------------------------------------------------
+4.2 MERCADO LIVRE - catalogo (sem preco)
+--------------------------------------------------------------------------------
+GET https://api.mercadolibre.com/products/search?status=active&site_id=MLA&q=Samsung%20Galaxy%20S8
+Authorization: Bearer <ACCESS_TOKEN>
+
+Resposta: results[] com id, name, domain_id, attributes[] (marca, linha, modelo,
+especificacoes tecnicas), pictures[] { url }, paging { total, offset, limit }.
+
+--------------------------------------------------------------------------------
+4.3 MERCADO LIVRE - OAuth (troca de code por token)
+--------------------------------------------------------------------------------
+POST https://api.mercadolibre.com/oauth/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=authorization_code&client_id=<APP_ID>&client_secret=<SECRET>&code=<CODE>&redirect_uri=<URI>
+
+Resposta: { "access_token": "...", "token_type": "bearer", "expires_in": 21600,
+"refresh_token": "...", "user_id": ... } (token valido 6h).
+
+--------------------------------------------------------------------------------
+4.4 SHOPEE - Affiliate GraphQL (endpoint oficial)
+--------------------------------------------------------------------------------
+POST https://open-api.affiliate.shopee.com.br/graphql
+Authorization: HMAC-SHA256 (App ID + App Secret)
+Body: { "query": "{ productOfferV2(listType:0, keyword:\"headset\", sortType:5) { items { itemId itemTitle itemPrice commissionRate image productLink shortLink } } }" }
+
+NOTA: Endpoint e assinatura confirmados por documentacao oficial da Open API de
+afiliados da Shopee (regiao com.br incluida). Campos exatos do GraphQL devem
+ser confirmados no portal do desenvolvedor, pois o schema e introspectavel
+apenas apos autenticacao.
+
+--------------------------------------------------------------------------------
+4.5 ALIEXPRESS - product.query (especifica oficial getApi.json)
+--------------------------------------------------------------------------------
+POST https://api.aliexpress.com/rest/gateway.do (gateway da Open Platform)
+Parametros: app_key, timestamp, sign_method=hmac, sign=<HMAC>,
+            api_name=aliexpress.affiliate.product.query,
+            keywords=fone de ouvido, page_no=1, page_size=20,
+            target_currency=BRL, target_language=PT, sort=SALE_PRICE_ASC
+
+Resposta (formato documentado):
+{
+  "resp_result": {
+    "resp_code": 200,
+    "resp_msg": "success",
+    "result": {
+      "current_page_no": 1,
+      "current_record_count": 20,
+      "total_page_no": 222,
+      "total_record_count": 33333,
+      "products": [
+        {
+          "product_id": "33006951782",
+          "sku_id": "12000029786932962",
+          "product_title": "...",
+          "product_main_image_url": "https://ae01.alicdn.com/kf/...jpg",
+          "product_small_image_urls": ["..."],
+          "sale_price": "15.9",
+          "sale_price_currency": "USD",
+          "original_price": "100",
+          "original_price_currency": "USD",
+          "discount": "50%",
+          "commission_rate": "3.5%",
+          "lastest_volume": 300,
+          "shop_id": "111111",
+          "shop_name": "xx store",
+          "shop_url": "https://www.aliexpress.com/store/3255036",
+          "product_detail_url": "https://www.aliexpress.com/item/33006951782.html",
+          "promotion_link": "http://s.click.aliexpress.com/e/xxxxx"
+        }
+      ]
+    }
+  }
+}
+
+================================================================================
+5. SEGURANCA E INFRAESTRUTURA
+================================================================================
+
+- Credenciais: Client ID/App ID, Client Secret/App Secret, access_token,
+  refresh_token e sign devem viver APENAS em variaveis de ambiente do backend
+  (ex.: MELI_APP_ID, MELI_SECRET, SHOPEE_APP_SECRET, ALIEXPRESS_APP_KEY, etc.).
+  Nunca no frontend nem no next.config.ts exposto ao cliente.
+- Execucao backend-only: todas as chamadas às APIs de marketplace (incluindo
+  geracao de links de afiliado) devem ocorrer em Server Actions / API Routes
+  do Next.js (ou Edge Functions) rodando no servidor. O frontend chama apenas
+  o proprio backend do ByteStore Promos.
+- Protecao de segredos: no Vercel, configurar variaveis de ambiente em
+  Project Settings -> Environment Variables (producao/preview/desenvolvimento),
+  sem commitar .env.local. Adicionar .env.local ao .gitignore.
+- Cache: cachear respostas de busca e detalhes por TTL curto (ex.: 5-15 min para
+  preços, 1-6 h para catalogo/categorias), usando Redis ou cache em memoria do
+  servidor, respeitando last_updated. Evita requisicoes excessivas e rate limits
+  (429 / erro 10030 Shopee).
+- Tratamento de erros: tratar 401 (token expirado -> usar refresh_token),
+  403 (escopo/permissao), 429 (rate limit -> backoff exponencial),
+  5xx (indisponibilidade -> fallback com dados em cache ou mensagem ao usuario).
+  Nunca expor stack traces ou credenciais nos logs.
+- Logs: logar requestId, endpoint, status code e tempo de resposta;
+  MASCARAR/NAO LOGAR tokens, secrets e authorization.
+- Atualizacao de preços: job agendado (cron no Vercel ou worker externo) para
+  re-sincronizar produtos mais acessados periodicamente; preço exibido no
+  frontend deve indicar lastUpdated e, idealmente, um aviso de que o preço final
+  se confere no marketplace.
+
+================================================================================
+6. ARQUITETURA PROPOSTA
+================================================================================
+
+Camada modular com adapter independente por marketplace e camada de normalizacao:
+
+Frontend (Next.js)
+    │
+    ▼
+[ API Routes / Server Actions ]  <- orquestracao, cache, autenticacao de sessao do usuario final
+    │
+    ▼
+[ MarketplaceService ]           <- escolhe o adapter conforme marketplace
+    │
+    ├── MercadoLivreAdapter      <- chama api.mercadolibre.com (OAuth)
+    ├── ShopeeAdapter            <- chama GraphQL de afiliados (HMAC-SHA256)
+    └── AliExpressAdapter        <- chama Open Platform (HMAC sign)
+    │
+    ▼
+[ ProductNormalizer ]            <- transforma resposta bruta -> NormalizedProduct
+    │
+    ▼
+[ Cache / Repository ]           <- Redis/memoria, TTL por tipo de dado
+    │
+    ▼
+[ AffiliateLinkService ]         -> gera/resolve affiliateUrl quando disponivel
+
+PRINCIPIOS:
+- Cada adapter conhece apenas sua API: autenticacao, montagem de requisicao,
+  parsing de resposta, tratamento de erros específicos e renovacao de token.
+- O adapter NAO vaza campos especificos do marketplace para o frontend;
+  retorna sempre o modelo normalizado.
+- Mercado Livre: usa OAuth com refresh token armazenado no backend.
+- Shopee: usa App ID/Secret com HMAC para GraphQL; generateBatchShortLink
+  para affiliateUrl.
+- AliExpress: usa app_key + sign HMAC; promotion_link como affiliateUrl.
+
+================================================================================
+7. MODELO NORMALIZADO DE PRODUTO
+================================================================================
+
+export type MarketplaceId = 'mercadolivre' | 'shopee' | 'aliexpress';
+
+export interface NormalizedSeller {
+  id?: string;
+  name?: string;
+  url?: string;
+  reputation?: string;
+}
+
+export interface NormalizedCategory {
+  id?: string;
+  name?: string;
+  path?: string[];
+}
+
+export interface NormalizedProduct {
+  id: string;                        // UUID gerado internamente (pk do ByteStore)
+  externalId: string;                // ID no marketplace (MLB item_id, Shopee itemId, AliExpress product_id)
+  marketplace: MarketplaceId;
+  title: string;
+  description?: string;              // opcional (nao ha certeza em todas)
+  image?: string;                    // imagem principal
+  images?: string[];                 // lista de imagens
+  price: number;                     // preco atual (unidade da moeda, com currency)
+  currency?: string;                 // ex.: BRL, USD, ARS
+  originalPrice?: number;            // preco anterior, se a API fornecer
+  discountPercentage?: number;       // % de desconto, se derivavel/fornecido
+  rating?: number;                   // 0-5, quando disponivel
+  reviewCount?: number;              // qtd de avaliacoes
+  soldQuantity?: number;             // qtd vendida (ou volume 30d no AliExpress)
+  seller?: NormalizedSeller;
+  category?: NormalizedCategory;
+  productUrl: string;                // URL original do produto no marketplace
+  affiliateUrl?: string;             // link de afiliado (opcional; nem sempre disponivel)
+  specifications?: Record<string, string>; // atributos tecnicos normalizados
+  lastUpdated: string;               // ISO 8601 da ultima sincronizacao
+  raw?: Record<string, any>;         // resposta bruta (debug/auditoria, opcional)
+}
+
+REGRAS DE PREENCHIMENTO:
+- Campos presentes em uma API sao mapeados; campos ausentes ficam null/undefined/omitidos -
+  NUNCA inventados.
+- discountPercentage e calculado apenas quando price e originalPrice ambos existem
+  e sao confiaveis.
+- affiliateUrl e null para Mercado Livre ate que exista API oficial documentada
+  (link manual nao e escalavel/automatizavel com seguranca).
+
+================================================================================
+8. ESTRUTURA DE PASTAS PROPOSTA (src)
+================================================================================
+
+src/
+├── lib/
+│   ├── marketplace/
+│   │   ├── index.ts                 # MarketplaceService (factory de adapters)
+│   │   ├── types.ts                 # NormalizedProduct, MarketplaceId
+│   │   ├── normalizer.ts            # ProductNormalizer
+│   │   ├── cache.ts                 # camada de cache (Redis/memoria)
+│   │   └── affiliate.ts             # AffiliateLinkService
+│   │   ├── adapters/
+│   │   │   ├── baseAdapter.ts       # contrato/interface do adapter
+│   │   │   ├── mercadoLivreAdapter.ts
+│   │   │   ├── shopeeAdapter.ts
+│   │   │   └── aliexpressAdapter.ts
+│   │   └── auth/
+│   │       ├── meliAuth.ts          # OAuth + refresh token
+│   │       ├── shopeeAuth.ts        # HMAC-SHA256 / App credentials
+│   │       └── aliexpressAuth.ts    # HMAC sign
+│   └── env.ts                       # validacao de variaveis de ambiente (server-side)
+├── app/
+│   └── api/
+│       ├── search/route.ts          # proxy de busca (server-only)
+│       ├── product/[id]/route.ts    # detalhe do produto (server-only)
+│       └── affiliate/route.ts       # geracao/resolucao de link afiliado (server-only)
+
+NENHUMA chamada direta a marketplace deve existir em app/page.tsx, components/
+ou qualquer codigo executado no navegador.
+
+================================================================================
+9. PENDENCIAS DE APROVACAO E CREDENCIAIS
+================================================================================
+
+Mercado   | Credencial necessaria      | Aprovacao? | Observacao
+----------+----------------------------+------------+------------------------------------------------------------
+Mercado L.| APP_ID (client_id), SECRET | Criar app  | Afiliado: SEM API publica (portal manual afiliados.mercadolivre.com.br)
+          | KEY (client_secret)        | no DevCenter; escopos conforme recurso
+Shopee    | App ID, App Secret (afiliados) | Cadastro no programa de afiliados + app aprovado | Open Platform do vendedor exige autorizacao do proprio vendedor
+AliExpress| app_key (App Key), app_secret | Cadastro na Open Platform + aprovacao de categoria de app/afiliado | access_token opcional; depende do escopo
+
+ACOES ANTES DE IMPLEMENTAR:
+1. Criar aplicacoes nos três DevCenters e coletar credenciais (somente variaveis de ambiente).
+2. Confirmar elegibilidade e escopos de cada app (afiliados, consulta de produtos).
+3. Validar se affiliateUrl sera viavel para Mercado Livre (caso contrario, expor productUrl com aviso "compre no marketplace").
+4. Definir regiao Shopee (com.br para Brasil) e moeda alvo (BRL na AliExpress).
+
+================================================================================
+10. PLANO DE IMPLEMENTACAO (ETAPAS)
+================================================================================
+
+ETAPA 1 - Estrutura e autenticacao (backend)
+- Criar pasta src/lib/marketplace/ com types.ts, contrato do adapter e env.ts.
+- Implementar auth do Mercado Livre (OAuth + refresh token), Shopee (HMAC-SHA256) e AliExpress (HMAC sign).
+- Configurar variaveis de ambiente no Vercel (.env.local local, nunca commitado).
+
+ETAPA 2 - Adapters individuais (um por vez)
+- MercadoLivreAdapter: /sites/{site_id}/search, /items/{id}, /items/bulk, /products/search.
+- ShopeeAdapter: GraphQL productOfferV2, generateBatchShortLink.
+- AliExpressAdapter: aliexpress.affiliate.product.query.
+- Cada adapter com tratamento de erro (401/403/429/5xx) e renovacao de token.
+
+ETAPA 3 - Normalizacao e cache
+- Implementar ProductNormalizer -> NormalizedProduct (campos opcionais, sem invencao de dados).
+- Camada de cache com TTL por tipo (preço curto, catalogo longo).
+
+ETAPA 4 - API Routes do Next.js (server-only)
+- GET /api/search (proxy unificado por marketplace), GET /api/product/[id], GET /api/affiliate.
+- Middleware de validacao de entrada e rate limiting proprio.
+
+ETAPA 5 - Frontend (após autorizacao)
+- Consumir apenas as proprias API Routes do ByteStore Promos.
+- Exibir lastUpdated, affiliateUrl (quando disponivel) e CTA para o marketplace.
+
+================================================================================
+11. RISCOS TECNICOS E LIMITACOES IDENTIFICADAS
+================================================================================
+
+1. Mercado Livre sem API de afiliado: nao ha endpoint documentado para gerar affiliateUrl automaticamente.
+   Risco de ter que exibir apenas productUrl ou usar metodo manual/nao oficial (desencorajado).
+   Mitigacao: validar com o programa de afiliados antes de iniciar o codigo.
+2. Shopee v2.product.search_item e de loja propria: nao serve para catalogo publico de concorrentes.
+   Busca publica so via Affiliate GraphQL, que exige aprovacao de afiliado e credenciais com.br.
+3. AliExpress rating/reviewCount nao confirmados: o campo documentado e evaluate_rate (string %).
+   Nao presumir avaliacao numerica nem contagem de reviews.
+4. Mercado Livre catalogo (/products/search) nao tem preco: nao e substituto da busca de itens para vitrine de ofertas.
+   Usar /sites/{SITE_ID}/search para preço e /products/search apenas para especificacoes.
+5. Tokens com expiracao curta: MELI access_token dura 6h; refresh_token e uso unico e expira em 6 meses.
+   Necessario rotacionamento robusto no backend.
+6. Rate limits: 429 (MLB), 10030 (Shopee IP), paginacao limitada (AliExpress max 50/pagina).
+   Necessario cache e backoff.
+7. Docs renderizadas por JS: partes da documentacao Shopee/AliExpress nao sao acessiveis via HTTP simples;
+   campos exatos do GraphQL Shopee precisam de introspecçao apos autenticacao no portal.
+8. Preços podem divergir: preço em cache pode nao refletir o preço real no momento do clique;
+   sempre redirecionar para o marketplace para confirmacao final.
+9. Nao usar scraping: toda coleta de dados deve ser via API oficial, respeitando termos de uso de cada marketplace.
+
+================================================================================
+FIM DO RELATORIO
+================================================================================
+
+Etapa de pesquisa e planejamento CONCLUIDA.
+Nenhum arquivo do projeto foi alterado.
+Nenhuma dependencia foi instalada.
+Nenhum commit foi feito.
+
+Aguardando autorizacao para iniciar a implementacao (Etapa 1: estrutura de pastas, auth e adapters).

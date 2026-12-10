@@ -1,0 +1,753 @@
+================================================================================
+PESQUISA ESPECIFICA - APIs de Marketplaces (ByteStore Promos)
+================================================================================
+
+Data: 10/12/2026
+Projeto: ByteStore Promos (https://bytestorepromos.vercel.app/)
+Marketplaces: Mercado Livre, Shopee, AliExpress
+Escopo: 7 tópicos especificos por plataforma
+
+1. Autenticacao e assinatura das requisicoes
+2. Endpoint oficial da API
+3. Busca de produtos
+4. Consulta de detalhes dos produtos
+5. Geracao de links de afiliados
+6. Informacoes de precos, imagens, descontos e avaliacoes
+7. Limites de requisicoes
+
+================================================================================
+================================================================================
+MERCADO LIVRE (Mercado Libre)
+================================================================================
+
+--------------------------------------------------------------------------------
+1. AUTENTICACAO E ASSINATURA
+--------------------------------------------------------------------------------
+
+Protocolo: OAuth 2.0 (Authorization Code Grant com suporte a PKCE).
+Nao usa assinatura HMAC nas requisicoes; usa Bearer token no header.
+
+Fluxo de autenticacao:
+  a) Redireciona o usuario para:
+     https://auth.mercadolivre.com.br/authorization?response_type=code&
+     client_id={APP_ID}&redirect_uri={YOUR_URL}&
+     code_challenge={CODE_CHALLENGE}&code_challenge_method={CODE_METHOD}&
+     scope={SCOPE}&state={STATE}
+     (Domínio varia por pais: mercadolivre.com.br, .com.ar, .com.mx, etc.)
+
+  b) O usuario autoriza e eh redirecionado de volta com o parametro "code".
+
+  c) Troca do code por access_token:
+     POST https://api.mercadolibre.com/oauth/token
+     Content-Type: application/x-www-form-urlencoded
+     Body: grant_type=authorization_code&client_id={APP_ID}&
+           client_secret={SECRET_KEY}&code={CODE}&redirect_uri={URI}&
+           code_verifier={CODE_VERIFIER}
+
+  d) Resposta do token:
+     {
+       "access_token": "APP_USR-...",
+       "token_type": "bearer",
+       "expires_in": 21600,           // 6 horas
+       "scope": "offline_access read write",
+       "user_id": 1234567,
+       "refresh_token": "TG-..."      // uso unico, valido 6 meses
+     }
+
+  e) Renovacao (refresh token):
+     POST https://api.mercadolibre.com/oauth/token
+     Body: grant_type=refresh_token&client_id={APP_ID}&
+           client_secret={SECRET_KEY}&refresh_token={REFRESH_TOKEN}
+
+  f) Uso nas requisicoes:
+     Header: Authorization: Bearer {ACCESS_TOKEN}
+
+Observacoes:
+  - access_token expira em 6 horas.
+  - refresh_token eh de uso unico; apos uso, um novo eh emitido.
+  - refresh_token expira apos 6 meses de inatividade.
+  - Eventos que invalida o token: mudanca de senha, atualizacao do Client Secret,
+    revogacao de permissoes pelo usuario, 4 meses sem uso da aplicacao.
+  - Nao ha assinatura HMAC; a seguranca esta no segredo do client_secret e no
+    transporte via HTTPS.
+
+Documentacao oficial:
+  https://developers.mercadolivre.com.br/pt_br/autenticacao-e-autorizacao
+  https://developers.mercadolivre.com.br/en_us/ruby/identity-and-access-management-oauth-and-tokens
+
+--------------------------------------------------------------------------------
+2. ENDPOINT OFICIAL DA API
+--------------------------------------------------------------------------------
+
+Base URL: https://api.mercadolibre.com
+
+Recursos principais (REST):
+  - GET  /sites/{SITE_ID}/search          Busca de itens/listagens
+  - GET  /products/search                 Buscador do catalogo (sem preco)
+  - GET  /items/{ITEM_ID}                 Detalhe de um item
+  - GET  /items/bulk?ids=...              Consulta de multiplos itens (max 20)
+                                          (substitui /items?ids= descontinuado)
+  - GET  /users/{USER_ID}/items/search    Itens de um vendedor
+  - GET  /sites/{SITE_ID}/categories      Arvore de categorias
+  - POST /oauth/token                     Troca de code/refresh por token
+
+Notas:
+  - Os endpoints /items?ids= e /users?ids= estao em descontinuacao (migrar ate 25/10/2026).
+  - Usar /items/bulk?ids= e /users/bulk?ids= para novas integracaoes.
+
+Documentacao oficial:
+  https://developers.mercadolivre.com.br/pt_br/itens-e-buscas
+
+--------------------------------------------------------------------------------
+3. BUSCA DE PRODUTOS
+--------------------------------------------------------------------------------
+
+Endpoint: GET https://api.mercadolibre.com/sites/{SITE_ID}/search
+
+Parametros principais:
+  - q: palavras-chave de busca (obrigatorio se nao houver product_identifier)
+  - site_id: codigo do pais (ex: MLB para Brasil, MLA para Argentina)
+  - category: ID da categoria para filtrar
+  - seller_id / nickname: filtrar por vendedor
+  - shipping_cost: filtro (ex: free)
+  - sort: ordenacao (ex: price_asc, price_desc)
+  - offset: posicao inicial (paginacao)
+  - limit: quantidade de resultados (padrao 50, maximo 100)
+
+Exemplo:
+  GET https://api.mercadolibre.com/sites/MLB/search?q=smartphone&limit=10
+  Authorization: Bearer {ACCESS_TOKEN}
+
+Buscador do catalogo (produtos consolidados, SEM preco/vendedor):
+  GET https://api.mercadolibre.com/products/search?status=active&site_id=MLA&q={q}
+  Parametros: site_id, status, q ou product_identifier (GTIN/EAN),
+              domain_id, offset, limit
+
+Documentacao oficial:
+  https://developers.mercadolivre.com.br/pt_br/itens-e-buscas
+  https://developers.mercadolivre.com.br/pt_br/buscador-de-produtos
+
+--------------------------------------------------------------------------------
+4. CONSULTA DE DETALHES DOS PRODUTOS
+--------------------------------------------------------------------------------
+
+Endpoint: GET https://api.mercadolibre.com/items/{ITEM_ID}
+
+Exemplo de resposta (campos reais documentados):
+  {
+    "id": "MLA599260060",
+    "site_id": "MLA",
+    "title": "Item De Test - Por Favor No Ofertar",
+    "subtitle": null,
+    "seller_id": 303888594,
+    "category_id": "MLA401685",
+    "official_store_id": null,
+    "price": 130,
+    "base_price": 130,
+    "original_price": null,
+    "currency_id": "ARS",
+    "initial_quantity": 1,
+    "available_quantity": 1,
+    "sale_terms": [],
+    "automatic_relist": false,
+    "date_created": "2018-02-26T18:15:05.000Z",
+    "last_updated": "2018-03-29T04:14:39.000Z",
+    "health": null,
+    "pictures": [...],
+    "sold_quantity": 0   // exibido na pagina de detalhes do front
+  }
+
+Multiget (consulta de varios itens):
+  GET https://api.mercadolibre.com/items/bulk?ids=ITEM_ID1,ITEM_ID2
+  (maximo 20 itens por chamada)
+
+Precos por quantidade (B2C):
+  GET /items/{ITEM_ID}/prices  -> retorna array price_per_quantity
+
+Documentacao oficial:
+  https://developers.mercadolivre.com.br/pt_br/itens-e-buscas
+
+--------------------------------------------------------------------------------
+5. GERACAO DE LINKS DE AFILIADOS
+--------------------------------------------------------------------------------
+
+STATUS: NAO HA API PUBLICA DOCUMENTADA.
+
+O mecanismo oficial e o portal manual:
+  - afiliados.mercadolivre.com.br
+  - parceiros: partners.mercadolivre.com.br
+
+Um endpoint nao documentado citado em materiais de terceiros (n8n):
+  POST https://www.mercadolivre.com.br/affiliate-program/api/v2/affiliates/createLink
+  Porem, nao e API oficial documentada; tratar como indisponivel para
+  integracao segura e escalavel.
+
+Conclusao: para Mercado Livre, o affiliateUrl deve ficar null ate que
+exista API oficial documentada. Expor apenas productUrl com aviso
+"compre no marketplace".
+
+--------------------------------------------------------------------------------
+6. PRECOS, IMAGENS, DESCONTOS E AVALIACOES
+--------------------------------------------------------------------------------
+
+Precos:
+  - price: preco atual
+  - original_price: preco anterior (pode ser null)
+  - base_price: preco base
+  - currency_id: moeda (ex: ARS, BRL, MXN)
+
+Imagens:
+  - pictures[]: array de objetos com { id, url }
+  - Exemplo: "url": "https://mla-s2-p.mlstatic.com/...-F.jpg"
+
+Descontos:
+  - Nao ha campo direto de percentual de desconto na resposta padrao.
+  - Deve ser calculado: ((original_price - price) / original_price) * 100,
+    apenas quando original_price existir e for maior que price.
+
+Avaliacoes / reviews:
+  - Nao ha campo confirmado de rating/reviewCount na resposta de busca/detalhes
+    via API publica documentada.
+  - Reputacao do vendedor existe (seller_reputation) mas nao e avaliacao do produto.
+
+Quantidade vendida:
+  - sold_quantity: disponivel na pagina de detalhes do item.
+
+Documentacao oficial:
+  https://developers.mercadolivre.com.br/pt_br/itens-e-buscas
+
+--------------------------------------------------------------------------------
+7. LIMITES DE REQUISICOES
+--------------------------------------------------------------------------------
+
+- Rate limit aplicado por Client ID (aplicacao) e por endpoint.
+- Nao ha um numero unico publicado; o limite varia por endpoint e pelo
+  historico da aplicacao.
+- Aplicacoes novas/em teste podem ter limite menor (ex: relatos de ~1500 rpm
+  para alguns endpoints, mas nao eh valor oficial unico).
+- Excesso de requisicoes retorna HTTP 429 (Too Many Requests / local_rate_limited).
+- Recomendacao oficial: backoff exponencial com jitter, reduzir concorrencia,
+  consolidar chamadas (batching), consumir scroll completamente antes de expirar.
+- Para alto volume: solicitar aumento de cota pelos canais de integracao comercial.
+
+Codigos de erro relacionados:
+  - 429: local_rate_limited (excesso de requisicoes)
+  - 401: token expirado ou invalido
+  - 403: forbidden (faltam scopes, IP bloqueado, token de outro usuario)
+
+Documentacao oficial:
+  https://developers.mercadolivre.com.br/pt_br/usuarios-e-aplicativos/rate-limit-erro-429
+
+================================================================================
+================================================================================
+SHOPEE (Open Platform - Afiliados)
+================================================================================
+
+--------------------------------------------------------------------------------
+1. AUTENTICACAO E ASSINATURA
+--------------------------------------------------------------------------------
+
+Protocolo: GraphQL sobre HTTPS com assinatura SHA256 no header Authorization.
+Nao e OAuth 2.0 tradicional para afiliados; e assinatura criptografica direta.
+
+Base URL (regiao Brasil): https://open-api.affiliate.shopee.com.br/graphql
+Outras regioes: co.th, sg, com.my, co.id, vn, ph, com.br, tw
+
+Metodo HTTP: POST (sempre, mesmo para consultas)
+Content-Type: application/json
+
+Header de autorizacao:
+  Authorization: SHA256 Credential={AppId}, Timestamp={Timestamp}, Signature={Signature}
+
+Calculo da Signature:
+  Signature = SHA256(AppId + Timestamp + Payload + Secret)
+
+  Componentes:
+    - AppId: ID numerico da aplicacao (fornecido pela Shopee apos aprovacao)
+    - Timestamp: Unix timestamp em SEGUNDOS (nao milissegundos)
+    - Payload: body completo da requisicao como string JSON (ex: {"query":"..."})
+    - Secret: chave secreta da aplicacao (nunca compartilhar)
+
+Exemplo de header:
+  Authorization: SHA256 Credential=123456, Timestamp=1704067200, Signature=a1b2c3d4...
+
+Observacoes:
+  - Timestamp deve estar proximo do horario do servidor (tolerancia de alguns minutos).
+  - Diferenca maior causa erro de autenticacao (10020 Invalid Signature).
+  - Nao expor o Secret no frontend; requisicoes apenas pelo backend.
+  - Exige cadastro ativo no Programa de Afiliados Shopee e aprovacao para API.
+
+Como solicitar acesso:
+  1. Ter cadastro de afiliado ativo.
+  2. Acessar affiliate.shopee.com.br/open_api.
+  3. Clicar em "Central de Ajuda" > "E-mail (Fale conosco por e-mail)".
+  4. Preencher formulario solicitando ativacao da API.
+  5. Aguardar analise (ate 2 semanas) para receber App ID e Secret por email.
+
+Documentacao (nao oficial baseada na publica):
+  https://affiliateshopee.com.br/documentacao
+Documentacao oficial:
+  https://open.shopee.com
+  https://open-api.affiliate.shopee.com.br/graphql
+
+--------------------------------------------------------------------------------
+2. ENDPOINT OFICIAL DA API
+--------------------------------------------------------------------------------
+
+Base URL: https://open-api.affiliate.shopee.com.br/graphql (para Brasil)
+
+Protocolo: GraphQL (unico endpoint para todas as operacoes)
+Metodo: POST
+Content-Type: application/json
+
+Estrutura do body:
+  {
+    "query": "{ ... }",
+    "operationName": "NomeOperacao",   // opcional
+    "variables": { ... }               // opcional
+  }
+
+Estrutura da resposta:
+  Sucesso: { "data": { ... } }
+  Erro:    { "errors": [ { "message": "...", "path": [...],
+                             "extensions": { "code": 10030, ... } } ] }
+
+Operacoes GraphQL disponiveis (documentadas):
+  - productOfferV2      Busca de produtos afiliados
+  - shopOfferV2         Busca de lojas com comissao diferenciada
+  - shopeeOfferV2       Campanhas e ofertas especiais
+  - generateShortLink   Geracao de link curto de afiliado
+  - conversionReport    Relatorio de conversoes
+  - validatedReport     Relatorio de conversoes validadas
+
+--------------------------------------------------------------------------------
+3. BUSCA DE PRODUTOS
+--------------------------------------------------------------------------------
+
+Operacao GraphQL: productOfferV2
+
+Exemplo de query:
+  {
+    productOfferV2(
+      keyword: "celular",
+      listType: 1,
+      sortType: 5,
+      page: 1,
+      limit: 20
+    ) {
+      nodes {
+        itemId
+        productName
+        productLink
+        offerLink
+        imageUrl
+        priceMin
+        priceMax
+        priceDiscountRate
+        sales
+        ratingStar
+        commissionRate
+        sellerCommissionRate
+        shopeeCommissionRate
+        commission
+        shopId
+        shopName
+        shopType
+        periodStartTime
+        periodEndTime
+      }
+      pageInfo { page limit hasNextPage }
+    }
+  }
+
+Parametros de entrada:
+  - keyword: string, busca por nome do produto
+  - shopId: int, filtrar por loja especifica
+  - itemId: int, filtrar por produto especifico
+  - listType: int (0=Recomendados, 1=Maior comissao, 2=Top performance)
+  - sortType: int (1=Relevancia, 2=Vendidos, 3=Maior preco, 4=Menor preco, 5=Comissao)
+  - isAMSOffer: boolean, filtrar ofertas com comissao do seller
+  - isKeySeller: boolean, filtrar apenas Key Sellers
+  - page: int (padrao 1)
+  - limit: int (1-500, padrao 10; maximo 500 por consulta)
+
+Documentacao:
+  https://affiliateshopee.com.br/documentacao (secao 1.3 Product Offer List)
+
+--------------------------------------------------------------------------------
+4. CONSULTA DE DETALHES DOS PRODUTOS
+--------------------------------------------------------------------------------
+
+Nao ha endpoint separado de "detalhes" para consulta publica de terceiros.
+Os dados do produto vem dentro do proprio resultado de productOfferV2.
+Para enriquecimento, pode-se consultar novamente o productOfferV2 filtrando
+por itemId especifico.
+
+Nota: A Open Platform vendedor (REST /api/v2/) tem endpoints como
+  - v2.product.get_item_list
+  - v2.product.search_item (solo loja propia)
+  - v2.product.get_aitem_by_pitem_id
+Porem esses exigem autorizacao do vendedor e nao servem para catalogo
+publico de concorrentes/afiliados.
+
+--------------------------------------------------------------------------------
+5. GERACAO DE LINKS DE AFILIADOS
+--------------------------------------------------------------------------------
+
+Disponivel e documentada.
+
+Metodo 1 - offerLink ja vem no produto:
+  O campo offerLink no resultado de productOfferV2 ja contem tracking do afiliado.
+
+Metodo 2 - generateShortLink (mutation GraphQL):
+  mutation {
+    generateShortLink(
+      input: {
+        originUrl: "https://shopee.com.br/produto-exemplo-i.123.456",
+        subIds: ["campanha1", "banner_home", "instagram"]
+      }
+    ) {
+      shortLink
+    }
+  }
+
+Parametros:
+  - originUrl: string (obrigatorio), URL original da Shopee
+  - subIds: array de string (opcional, ate 5), identificadores para tracking (utm_content)
+
+Resposta:
+  {
+    "data": {
+      "generateShortLink": {
+        "shortLink": "https://shope.ee/abc123xyz"
+      }
+    }
+  }
+
+Observacoes:
+  - subIds aparecem no campo utmContent do relatorio de conversoes.
+  - Usar para rastrear origem de conversoes (campanha, canal, post).
+
+--------------------------------------------------------------------------------
+6. PRECOS, IMAGENS, DESCONTOS E AVALIACOES
+--------------------------------------------------------------------------------
+
+Precos:
+  - priceMin / priceMax: faixa de preco do produto (variacoes)
+  - priceDiscountRate: taxa de desconto (quando aplicavel)
+
+Imagens:
+  - imageUrl: URL da imagem principal do produto
+  - (outros campos de imagem podem estar disponíveis conforme schema)
+
+Descontos:
+  - priceDiscountRate: percentual de desconto
+  - periodStartTime / periodEndTime: periodo da oferta (Unix timestamp)
+
+Avaliacoes:
+  - ratingStar: classificacao em estrelas (float, ex: 4.5)
+  - sales: quantidade de vendas (numero inteiro)
+
+Comissoes:
+  - commissionRate: taxa total de comissao (string, ex: "0.0850" = 8.5%)
+  - sellerCommissionRate: comissao paga pelo vendedor
+  - shopeeCommissionRate: comissao paga pela Shopee
+  - commission: valor estimado da comissao em R$
+
+Campos do produto (nodes):
+  itemId, productName, productLink, offerLink, imageUrl, priceMin, priceMax,
+  priceDiscountRate, sales, ratingStar, commissionRate, sellerCommissionRate,
+  shopeeCommissionRate, commission, shopId, shopName, shopType,
+  periodStartTime, periodEndTime
+
+--------------------------------------------------------------------------------
+7. LIMITES DE REQUISICOES
+--------------------------------------------------------------------------------
+
+- Erro 10030: Rate Limit (muitas requisicoes). Aguardar e reduzir frequencia.
+- Limite de 500 resultados por consulta no productOfferV2.
+- Paginação necessária para volumes maiores que 500.
+- scrollId para relatorios (conversionReport/validatedReport) valido por 30 segundos.
+- Shopee pode aplicar limites diferentes por tipo de conta ou API key.
+- Public-api.dev reporta ~100 requisicoes por minuto para a API Shopee geral
+  (nao especifico para afiliados, mas serve como referencia conservadora).
+
+Codigos de erro comuns:
+  - 10000: System Error (erro interno)
+  - 10010: Parse Error (sintaxe GraphQL invalida)
+  - 10020: Invalid Signature (verificar App ID, Secret, Timestamp, SHA256)
+  - 10030: Rate Limit (muitas requisicoes)
+  - 10035: No API Access (solicitar acesso à API)
+  - 11001: Params Error (parametros invalidos)
+
+Documentacao:
+  https://affiliateshopee.com.br/documentacao (secao Codigos de Erro)
+
+================================================================================
+================================================================================
+ALIEXPRESS (Open Platform)
+================================================================================
+
+--------------------------------------------------------------------------------
+1. AUTENTICACAO E ASSINATURA
+--------------------------------------------------------------------------------
+
+Protocolo: Assinatura baseada em HMAC (TOP/GOP protocol).
+Duas familias de protocolo: IOP REST e Legacy TOP.
+
+A) IOP REST (moderno, recomendado):
+   Base URL (overseas): https://api-sg.aliexpress.com/rest
+   Parametros comuns obrigatorios:
+     - app_key: App ID emitido pelo console da Open Platform
+     - timestamp: tempo da requisicao (ISO-8601 UTC ou epoch ms)
+     - sign_method: algoritmo HMAC (ex: hmac, hmac-sha256)
+     - sign: assinatura HMAC calculada
+     - access_token: opcional (condicional, para alguns escopos)
+
+   Calculo da assinatura (IOP REST):
+     1. Ordenar parametros (exceto sign e valores binarios) por nome ASCII.
+     2. Concatenar nome+valor de cada parametro.
+     3. Prefixar com o nome/caminho da API.
+     4. Codificar em UTF-8.
+     5. Aplicar HMAC-SHA256 com o App Secret.
+     6. Resultado em hexadecimal MAIUSCULO.
+
+B) Legacy TOP gateway:
+   - sign_method=hmac significa HMAC-MD5 para paginas TOP classicas.
+   - sign_method=hmac-sha256 em documentacao TOP mais recente (usar apenas se
+     a pagina/gateway da API suportar).
+   - Ordenar todos os parametros nao-binarios exceto sign, concatenar nome+valor,
+     aplicar o digest documentado.
+
+Fluxo de autorizacao do vendedor (OAuth 2.0 Authorization Code):
+  - Endpoint: https://api-sg.aliexpress.com/oauth/authorize
+  - Troca de code: POST /auth/token/create no gateway IOP
+  - Refresh: POST /auth/token/refresh (quando refresh_expires_in > 0)
+
+Credenciais:
+  - app_key (App Key / App ID): identifica a aplicacao
+  - app_secret (App Secret): usado para calcular a assinatura; nunca expor
+
+Observacoes de seguranca:
+  - Armazenar App Secret e tokens em secret manager/KMS.
+  - Encriptar tokens com envelope encryption por tenant.
+  - Logs devem mascarar secret, token, session, code, endereco, telefone, email, nome.
+  - Separar credenciais de producao e teste.
+
+Documentacao oficial:
+  https://openservice.aliexpress.com/doc/doc.htm
+  https://developer.alibaba.com/docs/doc.htm?articleId=120672&docType=1&treeId=727 (getting started)
+  https://developer.alibaba.com/docs/doc.htm?articleId=120692&docType=1&treeId=727 (assinatura)
+
+--------------------------------------------------------------------------------
+2. ENDPOINT OFICIAL DA API
+--------------------------------------------------------------------------------
+
+Portal: https://openservice.aliexpress.com
+API Reference: https://openservice.aliexpress.com/doc/api.htm
+
+Base URL (IOP REST, overseas): https://api-sg.aliexpress.com/rest
+Base URL (TOP gateway): https://eco.taobao.com/router/rest (ou gateway atual indicado na pagina da API)
+
+Metodos: GET/POST
+Protocolo: TOP/GOP com assinatura HMAC
+
+APIs de afiliado documentadas (via getApi.json):
+  - aliexpress.affiliate.product.query  -> busca de produtos afiliados
+
+Ferramenta de teste oficial:
+  https://openservice.aliexpress.com/app/index.htm#/api/test
+
+--------------------------------------------------------------------------------
+3. BUSCA DE PRODUTOS
+--------------------------------------------------------------------------------
+
+API: aliexpress.affiliate.product.query
+Metodo: GET/POST
+
+Parametros de entrada (documentados no getApi.json oficial):
+  - keywords: string, filtrar produtos por palavra-chave (ex: "mp3")
+  - category_ids: string, lista de IDs de categorias (ex: "111,222,333")
+  - fields: string, lista de campos de resposta (ex: "commission_rate,sale_price")
+  - min_sale_price: number, preco minimo em centavos (ex: 15)
+  - max_sale_price: number, preco maximo em centavos (ex: 100)
+  - page_no: int, numero da pagina (padrao 1)
+  - page_size: int, registros por pagina (1-50, padrao 50, MAXIMO 50)
+  - platform_product_type: string (ALL, PLAZA, TMALL)
+  - sort: string (SALE_PRICE_ASC, SALE_PRICE_DESC, LAST_VOLUME_ASC, LAST_VOLUME_DESC)
+  - target_currency: string (USD, GBP, CAD, EUR, UAH, MXN, TRY, RUB, BRL, AUD, INR, JPY, IDR, SEK, KRW, ILS, THB, CLP, VND)
+  - target_language: string (EN, RU, PT, ES, FR, ID, IT, TH, JA, AR, VI, TR, DE, HE, KO, NL, PL, MX, CL, IN)
+  - tracking_id: string, seu tracking ID do programa de afiliados
+  - promotion_name: string, nome da promocao
+  - app_signature: string, assinatura da API (opcional)
+  - promotion_name: string
+
+Parametros comuns de autenticacao:
+  app_key, timestamp, sign_method, sign, (access_token opcional)
+
+Exemplo de requisicao:
+  POST https://api.aliexpress.com/rest/gateway.do
+  Parametros: app_key=..., timestamp=..., sign_method=hmac, sign=...,
+              api_name=aliexpress.affiliate.product.query,
+              keywords=fone de ouvido, page_no=1, page_size=20,
+              target_currency=BRL, target_language=PT, sort=SALE_PRICE_ASC
+
+--------------------------------------------------------------------------------
+4. CONSULTA DE DETALHES DOS PRODUTOS
+--------------------------------------------------------------------------------
+
+Nao ha endpoint separado de "detalhes" amplamente documentado para consulta
+publica de terceiros. Os dados do produto vem dentro de product.query.
+
+Endpoint relacionado para detalhes (dropshipping, pode exigir aprovacao diferente):
+  - aliexpress.ds.product.get: consulta de informacoes do produto por ID
+    (ex: product_id: '1005006057059635')
+  - Usado apos busca para enriquecer com SKUs, shipping, descricoes, etc.
+
+Nota: Para o uso de afiliado (vitrine de ofertas), product.query e suficiente.
+
+--------------------------------------------------------------------------------
+5. GERACAO DE LINKS DE AFILIADOS
+--------------------------------------------------------------------------------
+
+Disponivel e documentada.
+
+O campo promotion_link vem diretamente na resposta de product.query:
+  Exemplo: "http://s.click.aliexpress.com/e/xxxxx"
+
+Campos relacionados:
+  - product_detail_url: URL do produto (NAO e link de promocao)
+  - promotion_link: LINK DE AFILIADO com tracking embutido
+  - tracking_id: seu tracking ID (passado na requisicao para atribuicao)
+
+Exemplo de produto na resposta:
+  {
+    "product_id": "33006951782",
+    "product_title": "...",
+    "product_detail_url": "https://www.aliexpress.com/item/33006951782.html",
+    "promotion_link": "http://s.click.aliexpress.com/e/xxxxx"
+  }
+
+Requisito: tracking_id valido do programa de afiliados AliExpress.
+Sem tracking_id, a consulta pode retornar resultados vazios ou exigir o ID.
+
+--------------------------------------------------------------------------------
+6. PRECOS, IMAGENS, DESCONTOS E AVALIACOES
+--------------------------------------------------------------------------------
+
+Precos:
+  - sale_price: preco de venda (nao-APP), string (ex: "15.9")
+  - sale_price_currency: moeda do preco (ex: "USD")
+  - original_price: preco original, string (ex: "100")
+  - original_price_currency: moeda do preco original
+  - app_sale_price: preco de venda no App
+  - app_sale_price_currency: moeda do preco no App
+  - target_*_price / target_*_price_currency: precos na moeda alvo (ex: BRL)
+
+Imagens:
+  - product_main_image_url: URL da imagem principal
+  - product_small_image_urls[]: lista de URLs de imagens pequenas
+  - product_video_url: URL do video do produto (quando disponivel)
+
+Descontos:
+  - discount: string com percentual (ex: "50%")
+  - Pode ser calculado a partir de sale_price e original_price.
+
+Avaliacoes:
+  - evaluate_rate: string com taxa de avaliacao (ex: "92.1%")
+  - NAO confirmado como contagem de reviews (reviewCount nao confirmado).
+
+Vendas:
+  - lastest_volume: int, volume de vendas nos ultimos 30 dias (ex: 300)
+
+Comissoes:
+  - commission_rate: string (ex: "3.5%")
+  - hot_product_commission_rate: string (ex: "60%")
+  - relevant_market_commission_rate: string (mercados relevantes: RU, AM, AZ, etc.)
+
+Vendedor/Loja:
+  - shop_id, shop_name, shop_url
+
+Categoria:
+  - first_level_category_id / first_level_category_name
+  - second_level_category_id / second_level_category_name
+
+Cupom:
+  - promo_code_info: objeto com promo_code, code_value, datas de validade,
+    valor minimo, quantidade restante, URL de promocao com cupom.
+
+Frete:
+  - ship_to_days: string (ex: "ship to RU in 7 days")
+
+Documentacao oficial (campos completos):
+  https://openservice.aliexpress.com/handler/share/apidoc/getApi.json?cid=21038&path=aliexpress.affiliate.product.query
+
+--------------------------------------------------------------------------------
+7. LIMITES DE REQUISICOES
+--------------------------------------------------------------------------------
+
+- page_size maximo: 50 registros por consulta.
+- Paginacao via page_no necessaria para volumes maiores.
+- O limite de categoria do aplicacao controla API groups, call limits e duracao do token.
+- Cada aplicacao pertence a uma categoria que define os limites de chamada.
+- Nao ha numero unico publico de RPM; depende da categoria do app e do endpoint.
+- Usar a ferramenta de teste com um seller de teste antes de producao.
+- Solicitar aumento de cota com evidencia de uso para volume legítimo.
+
+Documentacao oficial:
+  https://openservice.aliexpress.com/doc/api.htm
+  https://openservice.aliexpress.com/handler/share/apidoc/getApi.json?cid=21038&path=aliexpress.affiliate.product.query
+
+================================================================================
+================================================================================
+RESUMO COMPARATIVO DOS 7 TOPICOS
+================================================================================
+
+| Topico | Mercado Livre | Shopee | AliExpress |
+|--------|--------------|--------|------------|
+| Autenticacao | OAuth 2.0 (Bearer token) | SHA256 header (GraphQL) | HMAC-SHA256/MD5 (app_key+sign) |
+| Endpoint oficial | api.mercadolibre.com | open-api.affiliate.shopee.com.br/graphql | api-sg.aliexpress.com/rest (IOP) |
+| Busca produtos | GET /sites/{id}/search | productOfferV2 (GraphQL) | aliexpress.affiliate.product.query |
+| Detalhes produto | GET /items/{ID} | (dentro do GraphQL) | (dentro do product.query); aliexpress.ds.product.get |
+| Link afiliado | NAO tem API publica | generateShortLink + offerLink | promotion_link na resposta |
+| Precos | price, original_price | priceMin/priceMax, discountRate | sale_price, original_price |
+| Imagens | pictures[] (url) | imageUrl | product_main_image_url, small_image_urls[] |
+| Desconto | calcular (original - price) | priceDiscountRate | discount (string %) |
+| Avaliacoes | NAO confirmado | ratingStar, sales | evaluate_rate (string %), lastest_volume |
+| Limite requisicoes | 429 por Client ID/endpoint | 10030 Rate Limit; max 500/consulta | page_size max 50; por categoria do app |
+| Link afiliado disponivel? | NAO (portal manual) | SIM (documentado) | SIM (documentado) |
+
+================================================================================
+FONTES OFICIAIS CONSULTADAS
+================================================================================
+
+MERCADO LIVRE:
+- https://developers.mercadolivre.com.br/pt_br/autenticacao-e-autorizacao
+- https://developers.mercadolivre.com.br/pt_br/itens-e-buscas
+- https://developers.mercadolivre.com.br/pt_br/buscador-de-produtos
+- https://developers.mercadolivre.com.br/pt_br/usuarios-e-aplicativos/rate-limit-erro-429
+- https://developers.mercadolivre.com.br/en_us/ruby/identity-and-access-management-oauth-and-tokens
+
+SHOPEE:
+- https://affiliateshopee.com.br/documentacao (baseada na publica)
+- https://open.shopee.com
+- https://open-api.affiliate.shopee.com.br/graphql
+- https://open.shopee.com/developer-guide/20 (autorizacao)
+
+ALIEXPRESS:
+- https://openservice.aliexpress.com
+- https://openservice.aliexpress.com/doc/doc.htm
+- https://openservice.aliexpress.com/doc/api.htm
+- https://openservice.aliexpress.com/handler/share/apidoc/getApi.json?cid=21038&path=aliexpress.affiliate.product.query
+- https://developer.alibaba.com/docs/doc.htm?articleId=120672&docType=1&treeId=727
+- https://raw.githubusercontent.com/minijy/aliexpress-open-platform-skill/main/references/onboarding-auth.md
+
+================================================================================
+FIM DA PESQUISA ESPECIFICA
+================================================================================
+
+Nenhum arquivo do projeto foi modificado.
+Nenhuma dependencia foi instalada.
+Nenhum commit foi feito.
+
+Aguardando autorizacao para iniciar a implementacao.
