@@ -25,7 +25,7 @@
  * - Não confundir com APIs de vendedores ou outras modalidades da Shopee.
  */
 
-import { createHmac } from "crypto";
+import { createHash } from "crypto";
 import { readShopeeEnv } from "./env";
 import type {
   ShopeeGraphQLResponse,
@@ -108,7 +108,7 @@ export function calculateShopeeSignature({
   secret: string;
 }): string {
   const input = `${appId}${timestamp}${payload}${secret}`;
-  return createHmac("sha256", secret).update(input).digest("hex");
+  return createHash("sha256").update(input, "utf8").digest("hex");
 }
 
 /**
