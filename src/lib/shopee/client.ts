@@ -318,8 +318,6 @@ export async function searchShopeeProducts({
   const query = `
     query ProductOfferV2(
       $keyword: String
-      $shopId: Int64
-      $itemId: Int64
       $listType: Int
       $sortType: Int
       $isAMSOffer: Boolean
@@ -329,8 +327,6 @@ export async function searchShopeeProducts({
     ) {
       productOfferV2(
         keyword: $keyword
-        shopId: $shopId
-        itemId: $itemId
         listType: $listType
         sortType: $sortType
         isAMSOffer: $isAMSOffer
