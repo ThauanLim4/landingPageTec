@@ -341,19 +341,7 @@ export async function searchShopeeProducts({
           offerLink
           imageUrl
           priceMin
-          priceMax
-          priceDiscountRate
-          sales
-          ratingStar
-          commissionRate
-          sellerCommissionRate
-          shopeeCommissionRate
-          commission
-          shopId
           shopName
-          shopType
-          periodStartTime
-          periodEndTime
         }
         pageInfo {
           page
@@ -366,8 +354,6 @@ export async function searchShopeeProducts({
 
   const variables: Record<string, unknown> = {};
   if (params.keyword !== undefined) variables.keyword = params.keyword;
-  if (params.shopId !== undefined) variables.shopId = params.shopId;
-  if (params.itemId !== undefined) variables.itemId = params.itemId;
   if (params.listType !== undefined) variables.listType = params.listType;
   if (params.sortType !== undefined) variables.sortType = params.sortType;
   if (params.isAMSOffer !== undefined) variables.isAMSOffer = params.isAMSOffer;
