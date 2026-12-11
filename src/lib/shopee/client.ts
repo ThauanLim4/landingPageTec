@@ -337,11 +337,7 @@ export async function searchShopeeProducts({
         nodes {
           itemId
           productName
-          productLink
-          offerLink
-          imageUrl
           priceMin
-          shopName
         }
         pageInfo {
           page
