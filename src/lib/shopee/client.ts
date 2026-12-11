@@ -348,6 +348,7 @@ export async function searchShopeeProducts({
     }
   `;
 
+  
   const variables: Record<string, unknown> = {};
   if (params.keyword !== undefined) variables.keyword = params.keyword;
   if (params.listType !== undefined) variables.listType = params.listType;
