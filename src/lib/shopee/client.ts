@@ -159,15 +159,18 @@ export function serializeGraphQLBody({
 /**
  * Envia uma requisição GraphQL para a Shopee Affiliate Open API.
  * Retorna os dados ou lança ShopeeApiError.
+ * Aplica retry automático para erros intermitentes (10000, 10010).
  */
 export async function shopeeGraphQLRequest<T = unknown>({
   query,
   variables,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRetries = 3,
 }: {
   query: string;
   variables?: Record<string, unknown>;
   timeoutMs?: number;
+  maxRetries?: number;
 }): Promise<ShopeeGraphQLResponse<T>> {
   const env = readShopeeEnv();
   const timestamp = shopeeTimestampSeconds();
@@ -185,137 +188,148 @@ export async function shopeeGraphQLRequest<T = unknown>({
     signature,
   });
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  async function attempt(attemptNum: number): Promise<ShopeeGraphQLResponse<T>> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-  try {
-    const response = await fetch(SHOPEE_GRAPHQL_ENDPOINT, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: authHeader,
-      },
-      body,
-      signal: controller.signal,
-    });
+    try {
+      const response = await fetch(SHOPEE_GRAPHQL_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: authHeader,
+        },
+        body,
+        signal: controller.signal,
+      });
 
-    if (!response.ok) {
-      let detail = "";
-      try {
-        const text = await response.text();
-        detail = text.slice(0, 500);
-      } catch (err) {
-        // Se o timeout ocorreu durante a leitura do corpo, propagar como AbortError
-        // para ser tratado externamente como erro 504.
-        if (err instanceof Error && err.name === "AbortError") {
-          throw err;
+      if (!response.ok) {
+        let detail = "";
+        try {
+          const text = await response.text();
+          detail = text.slice(0, 500);
+        } catch (err) {
+          if (err instanceof Error && err.name === "AbortError") {
+            throw err;
+          }
         }
-        // Falha comum de leitura: manter comportamento de tolerância
-      }
 
-      // Rate limit (429) ou erro de autenticação (401/403)
-      if (response.status === 429) {
+        if (response.status === 429) {
+          throw new ShopeeApiError({
+            message: `Shopee API rate limit (HTTP 429). ${detail}`,
+            status: 429,
+            code: SHOPEE_ERROR_CODES.RATE_LIMIT,
+            isRateLimit: true,
+          });
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new ShopeeApiError({
+            message: `Shopee API authentication error (HTTP ${response.status}). ${detail}`,
+            status: response.status,
+            code: SHOPEE_ERROR_CODES.INVALID_SIGNATURE,
+            isAuthError: true,
+          });
+        }
+
         throw new ShopeeApiError({
-          message: `Shopee API rate limit (HTTP 429). ${detail}`,
-          status: 429,
-          code: SHOPEE_ERROR_CODES.RATE_LIMIT,
-          isRateLimit: true,
-        });
-      }
-      if (response.status === 401 || response.status === 403) {
-        throw new ShopeeApiError({
-          message: `Shopee API authentication error (HTTP ${response.status}). ${detail}`,
+          message: `Shopee API HTTP error ${response.status}. ${detail}`,
           status: response.status,
-          code: SHOPEE_ERROR_CODES.INVALID_SIGNATURE,
-          isAuthError: true,
         });
       }
 
-      throw new ShopeeApiError({
-        message: `Shopee API HTTP error ${response.status}. ${detail}`,
-        status: response.status,
-      });
-    }
+      const json: ShopeeGraphQLResponse<T> = await response.json();
 
-    const json: ShopeeGraphQLResponse<T> = await response.json();
+      if (json.errors && json.errors.length > 0) {
+        const firstError = json.errors[0];
+        const code = firstError.extensions?.code;
+        const path = firstError.path;
+        const locations = firstError.locations;
+        const extensions = firstError.extensions;
 
-    if (json.errors && json.errors.length > 0) {
-      const firstError = json.errors[0];
-      const code = firstError.extensions?.code;
-      const path = firstError.path;
-      const locations = firstError.locations;
-      const extensions = firstError.extensions;
+        const errorDetails = json.errors.map((e) => ({
+          message: e.message,
+          path: e.path,
+          locations: e.locations,
+          extensions: e.extensions,
+        }));
 
-      // Preservar TODOS os erros para diagnóstico, não apenas o primeiro.
-      const errorDetails = json.errors.map((e) => ({
-        message: e.message,
-        path: e.path,
-        locations: e.locations,
-        extensions: e.extensions,
-      }));
+        if (code === SHOPEE_ERROR_CODES.RATE_LIMIT) {
+          throw new ShopeeApiError({
+            message: `Shopee API rate limit (code 10030): ${firstError.message} | ${JSON.stringify(errorDetails)}`,
+            status: 429,
+            code,
+            path,
+            locations,
+            extensions,
+            isRateLimit: true,
+          });
+        }
+        if (
+          code === SHOPEE_ERROR_CODES.INVALID_SIGNATURE ||
+          code === SHOPEE_ERROR_CODES.NO_API_ACCESS
+        ) {
+          throw new ShopeeApiError({
+            message: `Shopee API auth error (code ${code}): ${firstError.message} | ${JSON.stringify(errorDetails)}`,
+            status: 401,
+            code,
+            path,
+            locations,
+            extensions,
+            isAuthError: true,
+          });
+        }
 
-      if (code === SHOPEE_ERROR_CODES.RATE_LIMIT) {
+        // Erros intermitentes (10000, 10010) - tentar novamente se houver tentativas restantes
+        if (
+          (code === SHOPEE_ERROR_CODES.RATE_LIMIT ||
+            code === 10010 ||
+            code === 10000) &&
+          attemptNum < maxRetries
+        ) {
+          const delayMs = 1000 * attemptNum;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          return attempt(attemptNum + 1);
+        }
+
         throw new ShopeeApiError({
-          message: `Shopee API rate limit (code 10030): ${firstError.message} | ${JSON.stringify(errorDetails)}`,
-          status: 429,
+          message: `Shopee GraphQL errors: ${JSON.stringify(errorDetails)}`,
+          status: 400,
           code,
           path,
           locations,
           extensions,
-          isRateLimit: true,
         });
       }
-      if (
-        code === SHOPEE_ERROR_CODES.INVALID_SIGNATURE ||
-        code === SHOPEE_ERROR_CODES.NO_API_ACCESS
-      ) {
+
+      return json;
+    } catch (error) {
+      if (error instanceof ShopeeApiError) {
+        throw error;
+      }
+
+      if (error instanceof Error) {
+        if (error.name === "AbortError") {
+          throw new ShopeeApiError({
+            message: `Shopee API request timed out after ${timeoutMs}ms`,
+            status: 504,
+          });
+        }
         throw new ShopeeApiError({
-          message: `Shopee API auth error (code ${code}): ${firstError.message} | ${JSON.stringify(errorDetails)}`,
-          status: 401,
-          code,
-          path,
-          locations,
-          extensions,
-          isAuthError: true,
+          message: `Shopee API request failed: ${error.message}`,
+          status: 500,
         });
       }
 
       throw new ShopeeApiError({
-        message: `Shopee GraphQL errors: ${JSON.stringify(errorDetails)}`,
-        status: 400,
-        code,
-        path,
-        locations,
-        extensions,
-      });
-    }
-
-    return json;
-  } catch (error) {
-    if (error instanceof ShopeeApiError) {
-      throw error;
-    }
-
-    if (error instanceof Error) {
-      if (error.name === "AbortError") {
-        throw new ShopeeApiError({
-          message: `Shopee API request timed out after ${timeoutMs}ms`,
-          status: 504,
-        });
-      }
-      throw new ShopeeApiError({
-        message: `Shopee API request failed: ${error.message}`,
+        message: "Shopee API request failed with unknown error",
         status: 500,
       });
+    } finally {
+      clearTimeout(timeoutId);
     }
-
-    throw new ShopeeApiError({
-      message: "Shopee API request failed with unknown error",
-      status: 500,
-    });
-  } finally {
-    clearTimeout(timeoutId);
   }
+
+  return attempt(1);
 }
 
 /**
