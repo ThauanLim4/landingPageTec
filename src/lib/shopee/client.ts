@@ -343,7 +343,6 @@ export async function searchShopeeProducts({
 }): Promise<ShopeeProductOfferResponse> {
   const query = `
     query ProductOfferV2(
-      $keyword: String
       $listType: Int
       $sortType: Int
       $isAMSOffer: Boolean
@@ -352,7 +351,7 @@ export async function searchShopeeProducts({
       $limit: Int
     ) {
       productOfferV2(
-        keyword: $keyword
+        keyword: "camisa"
         listType: $listType
         sortType: $sortType
         isAMSOffer: $isAMSOffer
@@ -365,10 +364,6 @@ export async function searchShopeeProducts({
           productName
           priceMin
           shopName
-          offerLink
-          priceMax
-          priceDiscountRate
-          ratingStar
         }
         pageInfo {
           page
@@ -381,7 +376,6 @@ export async function searchShopeeProducts({
 
   
   const variables: Record<string, unknown> = {};
-  if (params.keyword !== undefined) variables.keyword = params.keyword;
   if (params.listType !== undefined) variables.listType = params.listType;
   if (params.sortType !== undefined) variables.sortType = params.sortType;
   if (params.isAMSOffer !== undefined) variables.isAMSOffer = params.isAMSOffer;
