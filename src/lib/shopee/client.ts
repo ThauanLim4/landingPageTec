@@ -165,7 +165,7 @@ export async function shopeeGraphQLRequest<T = unknown>({
   query,
   variables,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  maxRetries = 3,
+  maxRetries = 5,
 }: {
   query: string;
   variables?: Record<string, unknown>;
@@ -286,7 +286,7 @@ export async function shopeeGraphQLRequest<T = unknown>({
             code === 10000) &&
           attemptNum < maxRetries
         ) {
-          const delayMs = 1000 * attemptNum;
+          const delayMs = 2000 * attemptNum;
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           return attempt(attemptNum + 1);
         }
