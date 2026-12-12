@@ -364,6 +364,11 @@ export async function searchShopeeProducts({
           itemId
           productName
           priceMin
+          shopName
+          offerLink
+          priceMax
+          priceDiscountRate
+          ratingStar
         }
         pageInfo {
           page
