@@ -26,14 +26,14 @@
  */
 
 import { createHash } from "crypto";
-import { readShopeeEnv } from "./env";
+import { readShopeeEnv } from "./env.ts";
 import type {
   ShopeeGraphQLResponse,
   ShopeeProductOfferResponse,
   ShopeeShortLinkResponse,
   ShopeeSearchParams,
   ShopeeShortLinkParams,
-} from "./types";
+} from "./types.ts";
 
 const SHOPEE_GRAPHQL_ENDPOINT =
   "https://open-api.affiliate.shopee.com.br/graphql";
@@ -56,6 +56,7 @@ export class ShopeeApiError extends Error {
   public readonly status: number;
   public readonly code?: number;
   public readonly path?: (string | number)[];
+  public readonly locations?: { line: number; column: number }[];
   public readonly extensions?: Record<string, unknown>;
   public readonly isRateLimit: boolean;
   public readonly isAuthError: boolean;
@@ -65,6 +66,7 @@ export class ShopeeApiError extends Error {
     status = 500,
     code,
     path,
+    locations,
     extensions,
     isRateLimit = false,
     isAuthError = false,
@@ -73,6 +75,7 @@ export class ShopeeApiError extends Error {
     status?: number;
     code?: number;
     path?: (string | number)[];
+    locations?: { line: number; column: number }[];
     extensions?: Record<string, unknown>;
     isRateLimit?: boolean;
     isAuthError?: boolean;
@@ -82,6 +85,7 @@ export class ShopeeApiError extends Error {
     this.status = status;
     this.code = code;
     this.path = path;
+    this.locations = locations;
     this.extensions = extensions;
     this.isRateLimit = isRateLimit;
     this.isAuthError = isAuthError;
@@ -195,15 +199,18 @@ export async function shopeeGraphQLRequest<T = unknown>({
       signal: controller.signal,
     });
 
-    clearTimeout(timeoutId);
-
     if (!response.ok) {
       let detail = "";
       try {
         const text = await response.text();
         detail = text.slice(0, 500);
-      } catch {
-        // ignorar falha ao ler corpo do erro
+      } catch (err) {
+        // Se o timeout ocorreu durante a leitura do corpo, propagar como AbortError
+        // para ser tratado externamente como erro 504.
+        if (err instanceof Error && err.name === "AbortError") {
+          throw err;
+        }
+        // Falha comum de leitura: manter comportamento de tolerância
       }
 
       // Rate limit (429) ou erro de autenticação (401/403)
@@ -236,21 +243,24 @@ export async function shopeeGraphQLRequest<T = unknown>({
       const firstError = json.errors[0];
       const code = firstError.extensions?.code;
       const path = firstError.path;
+      const locations = firstError.locations;
       const extensions = firstError.extensions;
 
-      // Diagnóstico: preservar mensagem, path e extensions sem expor credenciais.
-      const diagnosticDetail = {
-        message: firstError.message,
-        path,
-        extensions,
-      };
+      // Preservar TODOS os erros para diagnóstico, não apenas o primeiro.
+      const errorDetails = json.errors.map((e) => ({
+        message: e.message,
+        path: e.path,
+        locations: e.locations,
+        extensions: e.extensions,
+      }));
 
       if (code === SHOPEE_ERROR_CODES.RATE_LIMIT) {
         throw new ShopeeApiError({
-          message: `Shopee API rate limit (code 10030): ${firstError.message}`,
+          message: `Shopee API rate limit (code 10030): ${firstError.message} | ${JSON.stringify(errorDetails)}`,
           status: 429,
           code,
           path,
+          locations,
           extensions,
           isRateLimit: true,
         });
@@ -260,28 +270,28 @@ export async function shopeeGraphQLRequest<T = unknown>({
         code === SHOPEE_ERROR_CODES.NO_API_ACCESS
       ) {
         throw new ShopeeApiError({
-          message: `Shopee API auth error (code ${code}): ${firstError.message}`,
+          message: `Shopee API auth error (code ${code}): ${firstError.message} | ${JSON.stringify(errorDetails)}`,
           status: 401,
           code,
           path,
+          locations,
           extensions,
           isAuthError: true,
         });
       }
 
       throw new ShopeeApiError({
-        message: `Shopee GraphQL error: ${JSON.stringify(diagnosticDetail)}`,
+        message: `Shopee GraphQL errors: ${JSON.stringify(errorDetails)}`,
         status: 400,
         code,
         path,
+        locations,
         extensions,
       });
     }
 
     return json;
   } catch (error) {
-    clearTimeout(timeoutId);
-
     if (error instanceof ShopeeApiError) {
       throw error;
     }
@@ -303,6 +313,8 @@ export async function shopeeGraphQLRequest<T = unknown>({
       message: "Shopee API request failed with unknown error",
       status: 500,
     });
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

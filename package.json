@@ -1,12 +1,14 @@
 {
   "name": "bytestore",
+  "type": "module",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint src"
+    "lint": "eslint src",
+    "test": "node --experimental-strip-types --test src/lib/shopee/__tests__/client.test.ts"
   },
   "dependencies": {
     "cmdk": "^1.1.1",

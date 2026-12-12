@@ -8,8 +8,8 @@
  * Fonte: https://www.affiliateshopee.com.br/documentacao (secao 1.3 Product Offer List)
  */
 
-import type { Product } from "@/lib/products";
-import type { ShopeeProductNode } from "./types";
+import type { Product } from "@/lib/products.ts";
+import type { ShopeeProductNode } from "./types.ts";
 
 /**
  * Converte um nó de produto da Shopee para o modelo Product.
@@ -53,29 +53,42 @@ export function normalizeShopeeProduct(
   const rating = node.ratingStar ?? undefined;
   const soldQuantity = node.sales ?? undefined;
 
-  // Preço: usar priceMin como preço principal quando disponível.
-  const priceMin = Number(node.priceMin);
-  const priceMax = Number(node.priceMax);
-  const price = Number.isFinite(priceMin) ? priceMin : undefined;
+  // Preço: usar priceMin quando válido e positivo, senão priceMax.
+  // Tratar null, undefined, string vazia e valores inválidos como ausentes.
+  // Aceitar apenas number ou string numérica. Rejeitar booleanos, objetos,
+  // arrays, null, undefined, strings vazias, zero, negativos e não finitos.
+  function parsePositiveNumber(value: unknown): number | null {
+    if (typeof value === "boolean") return null;
+    if (typeof value !== "number" && typeof value !== "string") return null;
+    if (typeof value === "string" && value.trim() === "") return null;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed <= 0) return null;
+    return parsed;
+  }
+
+  const priceMin = parsePositiveNumber(node.priceMin);
+  const priceMax = parsePositiveNumber(node.priceMax);
+  const priceValue = priceMin ?? priceMax;
+
+  // Se não houver preço válido, não retornar o produto (dado essencial ausente).
+  if (priceValue === null) {
+    return null;
+  }
 
   // Desconto: priceDiscountRate vem como string (ex: "20" = 20%).
-  const discountRate = Number(node.priceDiscountRate);
-  const discountPercentage = Number.isFinite(discountRate) ? discountRate : undefined;
+  const discountRateRaw = Number(node.priceDiscountRate);
+  const discountRate = Number.isFinite(discountRateRaw) ? discountRateRaw : null;
+  const discountPercentage = discountRate;
 
   // originalPrice: não fornecido diretamente. Derivar apenas quando
   // priceMax e discountRate estiverem disponíveis e forem válidos.
-  let originalPrice: number | undefined;
-  if (Number.isFinite(priceMax) && Number.isFinite(discountRate) && discountRate > 0 && discountRate < 100) {
+  let originalPrice: number | null = null;
+  if (priceMax !== null && discountRate !== null && discountRate > 0 && discountRate < 100) {
     // sale = original * (1 - discount/100)  =>  original = sale / (1 - discount/100)
     const derived = priceMax / (1 - discountRate / 100);
     if (Number.isFinite(derived) && derived > 0) {
       originalPrice = derived;
     }
-  }
-
-  // Se não houver preço válido, não retornar o produto (dado essencial ausente).
-  if (price === undefined) {
-    return null;
   }
 
   return {
@@ -84,7 +97,7 @@ export function normalizeShopeeProduct(
     externalId,
     marketplace: "shopee",
     title,
-    price,
+    price: priceValue,
     img: image ?? "",
     characteristics: [],
     seller,
@@ -92,8 +105,8 @@ export function normalizeShopeeProduct(
     soldQuantity,
     productUrl,
     affiliateUrl,
-    originalPrice,
-    discountPercentage,
+    originalPrice: originalPrice ?? undefined,
+    discountPercentage: discountPercentage ?? undefined,
     images,
     lastUpdated: new Date().toISOString(),
     brand: undefined,

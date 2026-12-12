@@ -17,29 +17,33 @@ import {
   buildShopeeAuthHeader,
   serializeGraphQLBody,
   shopeeTimestampSeconds,
+  shopeeGraphQLRequest,
   ShopeeApiError,
   SHOPEE_ERROR_CODES,
-} from "../client";
-import { normalizeShopeeProduct, normalizeShopeeProducts } from "../normalizer";
+} from "../client.ts";
+import { normalizeShopeeProduct, normalizeShopeeProducts } from "../normalizer.ts";
 
 let passed = 0;
 let failed = 0;
 
-function test(name: string, fn: () => void | Promise<void>) {
-  return async () => {
-    try {
-      await fn();
-      passed++;
-      console.log(`✓ ${name}`);
-    } catch (err) {
-      failed++;
-      console.error(`✗ ${name}`);
-      console.error(err instanceof Error ? err.message : String(err));
-    }
-  };
+async function test(name: string, fn: () => void | Promise<void>) {
+  console.log(`TEST RUNNING: ${name}`);
+  try {
+    await fn();
+    passed++;
+    console.log(`✓ ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`✗ ${name}`);
+    console.error(err instanceof Error ? err.message : String(err));
+  }
 }
 
 async function main() {
+  // Mock de credenciais para testes de cliente
+  process.env.SHOPEE_PARTNER_ID = "test-app-id";
+  process.env.SHOPEE_PARTNER_KEY = "test-secret-key";
+
   // -------------------------------------------------------------------------
   // Suíte: geração de assinatura
   // -------------------------------------------------------------------------
@@ -185,6 +189,72 @@ async function main() {
     assert.strictEqual(product!.originalPrice, 400);
   });
 
+  await test("uses priceMin when valid", () => {
+    const product = normalizeShopeeProduct({
+      ...baseNode,
+      priceMin: "150.00",
+      priceMax: "200.00",
+    } as never);
+    assert.ok(product);
+    assert.strictEqual(product!.price, 150);
+  });
+
+  await test("falls back to priceMax when priceMin is missing", () => {
+    const product = normalizeShopeeProduct({
+      ...baseNode,
+      priceMin: undefined,
+      priceMax: "250.00",
+    } as never);
+    assert.ok(product);
+    assert.strictEqual(product!.price, 250);
+  });
+
+  await test("returns null when both prices are invalid", () => {
+    const product = normalizeShopeeProduct({
+      ...baseNode,
+      priceMin: undefined,
+      priceMax: undefined,
+    } as never);
+    assert.strictEqual(product, null);
+  });
+
+  await test("treats empty string price as invalid", () => {
+    const product = normalizeShopeeProduct({
+      ...baseNode,
+      priceMin: "",
+      priceMax: "250.00",
+    } as never);
+    assert.ok(product);
+    assert.strictEqual(product!.price, 250);
+  });
+
+  await test("treats null price as invalid", () => {
+    const product = normalizeShopeeProduct({
+      ...baseNode,
+      priceMin: null,
+      priceMax: null,
+    } as never);
+    assert.strictEqual(product, null);
+  });
+
+  await test("rejects zero or negative price", () => {
+    const product = normalizeShopeeProduct({
+      ...baseNode,
+      priceMin: "0",
+      priceMax: "-10",
+    } as never);
+    assert.strictEqual(product, null);
+  });
+
+  await test("rejects non-numeric price", () => {
+    const product = normalizeShopeeProduct({
+      ...baseNode,
+      priceMin: "abc",
+      priceMax: "xyz",
+    } as never);
+    assert.strictEqual(product, null);
+  });
+
   // -------------------------------------------------------------------------
   // Suíte: erros da API Shopee
   // -------------------------------------------------------------------------
@@ -212,10 +282,291 @@ async function main() {
   });
 
   // -------------------------------------------------------------------------
+  // Suíte: cliente Shopee - múltiplos erros GraphQL
+  // -------------------------------------------------------------------------
+  await test("preserves multiple GraphQL errors in message", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            {
+              message: "error [10010]: Wrong type",
+              path: ["productOfferV2"],
+              extensions: { code: 10010, message: "Wrong type" },
+            },
+            {
+              message: "error [10030]: Rate Limit",
+              path: ["productOfferV2", "nodes"],
+              extensions: { code: 10030, message: "Rate Limit" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      await shopeeGraphQLRequest({ query: "{ productOfferV2 { nodes { itemId } } }" });
+      assert.fail("should have thrown");
+    } catch (err) {
+      assert.ok(err instanceof ShopeeApiError);
+      assert.strictEqual(err.status, 400);
+      // A mensagem deve conter ambos os erros
+      const msg = err.message;
+      assert.ok(msg.includes("Wrong type"), "should contain first error");
+      assert.ok(msg.includes("Rate Limit"), "should contain second error");
+      assert.ok(msg.includes("productOfferV2"), "should contain path info");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await test("preserves GraphQL error path and extensions", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            {
+              message: "field not found",
+              path: ["productOfferV2", "nodes", 0, "priceMin"],
+              locations: [{ line: 5, column: 7 }],
+              extensions: { code: 10010, message: "wrong type" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      await shopeeGraphQLRequest({ query: "{ productOfferV2 { nodes { priceMin } } }" });
+      assert.fail("should have thrown");
+    } catch (err) {
+      assert.ok(err instanceof ShopeeApiError);
+      assert.strictEqual(err.code, 10010);
+      assert.deepStrictEqual(err.path, ["productOfferV2", "nodes", 0, "priceMin"]);
+      assert.deepStrictEqual(err.locations, [{ line: 5, column: 7 }]);
+      assert.deepStrictEqual(err.extensions, { code: 10010, message: "wrong type" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await test("handles GraphQL error without path or locations", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            {
+              message: "unexpected error",
+              extensions: { code: 9999, message: "unknown" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      await shopeeGraphQLRequest({ query: "{ productOfferV2 { nodes { itemId } } }" });
+      assert.fail("should have thrown");
+    } catch (err) {
+      assert.ok(err instanceof ShopeeApiError);
+      assert.strictEqual(err.code, 9999);
+      assert.strictEqual(err.path, undefined);
+      assert.strictEqual(err.locations, undefined);
+      assert.deepStrictEqual(err.extensions, { code: 9999, message: "unknown" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await test("classifies rate limit error 10030", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            {
+              message: "error [10030]: Rate Limit",
+              extensions: { code: 10030, message: "Rate Limit" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      await shopeeGraphQLRequest({ query: "{ productOfferV2 { nodes { itemId } } }" });
+      assert.fail("should have thrown");
+    } catch (err) {
+      assert.ok(err instanceof ShopeeApiError);
+      assert.ok(err.isRateLimit);
+      assert.strictEqual(err.status, 429);
+      assert.strictEqual(err.code, 10030);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await test("classifies auth error 10020", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            {
+              message: "error [10020]: Invalid Signature",
+              extensions: { code: 10020, message: "Invalid Signature" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      await shopeeGraphQLRequest({ query: "{ productOfferV2 { nodes { itemId } } }" });
+      assert.fail("should have thrown");
+    } catch (err) {
+      assert.ok(err instanceof ShopeeApiError);
+      assert.ok(err.isAuthError);
+      assert.strictEqual(err.status, 401);
+      assert.strictEqual(err.code, 10020);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await test("classifies no API access error 10035", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            {
+              message: "error [10035]: No API Access",
+              extensions: { code: 10035, message: "No API Access" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      await shopeeGraphQLRequest({ query: "{ productOfferV2 { nodes { itemId } } }" });
+      assert.fail("should have thrown");
+    } catch (err) {
+      assert.ok(err instanceof ShopeeApiError);
+      assert.ok(err.isAuthError);
+      assert.strictEqual(err.status, 401);
+      assert.strictEqual(err.code, 10035);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await test("timeout cleanup on success", async () => {
+    let clearTimeoutCalled = false;
+    const originalClearTimeout = globalThis.clearTimeout;
+    globalThis.clearTimeout = ((id: number | undefined) => {
+      clearTimeoutCalled = true;
+      return originalClearTimeout(id);
+    }) as typeof globalThis.clearTimeout;
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ data: { productOfferV2: { nodes: [] } } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      const result = await shopeeGraphQLRequest({
+        query: "{ productOfferV2 { nodes { itemId } } }",
+        timeoutMs: 5000,
+      });
+      assert.ok(result);
+      assert.ok(clearTimeoutCalled, "clearTimeout should be called on success");
+    } finally {
+      globalThis.fetch = originalFetch;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
+
+  await test("timeout cleanup on GraphQL error", async () => {
+    let clearTimeoutCalled = false;
+    const originalClearTimeout = globalThis.clearTimeout;
+    globalThis.clearTimeout = ((id: number | undefined) => {
+      clearTimeoutCalled = true;
+      return originalClearTimeout(id);
+    }) as typeof globalThis.clearTimeout;
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          errors: [{ message: "error [10020]: Invalid Signature", extensions: { code: 10020 } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      await shopeeGraphQLRequest({ query: "{ productOfferV2 { nodes { itemId } } }" });
+      assert.fail("should have thrown");
+    } catch {
+      // esperado
+    } finally {
+      assert.ok(clearTimeoutCalled, "clearTimeout should be called on error");
+      globalThis.fetch = originalFetch;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
+
+  await test("timeout during body reading results in 504", async () => {
+    let clearTimeoutCalled = false;
+    const originalClearTimeout = globalThis.clearTimeout;
+    globalThis.clearTimeout = ((id: number | undefined) => {
+      clearTimeoutCalled = true;
+      return originalClearTimeout(id);
+    }) as typeof globalThis.clearTimeout;
+
+    // Um corpo que nunca fecha: o leitor nunca resolve, simulação de resposta
+    // que demora mais que o timeout configurado.
+    const neverEndingBody = new ReadableStream({
+      start(controller) {
+        // Nunca chama controller.close() nem enqueue nada.
+      },
+    });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(neverEndingBody, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    try {
+      await shopeeGraphQLRequest({
+        query: "{ productOfferV2 { nodes { itemId } } }",
+        timeoutMs: 100,
+      });
+      assert.fail("should have thrown timeout error");
+    } catch (err) {
+      assert.ok(err instanceof ShopeeApiError, "should be ShopeeApiError");
+      assert.strictEqual(err.status, 504, "should be timeout status 504");
+      assert.ok(err.message.includes("timed out"), "message should mention timeout");
+    } finally {
+      assert.ok(clearTimeoutCalled, "clearTimeout should be called on timeout");
+      globalThis.fetch = originalFetch;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // Resultado
   // -------------------------------------------------------------------------
   console.log(`\n${passed} passou, ${failed} falhou`);
   if (failed > 0) process.exit(1);
 }
 
-main();
+await main();

@@ -73,7 +73,6 @@ export function useShopeeProducts({
         if (response.status === 429) {
           setError("Limite de requisições da Shopee atingido. Tente novamente em breve.");
         } else if (response.status === 401) {
-          error;
           setError("Erro de autenticação com a Shopee. Contate o suporte.");
         } else {
           setError(`Erro ao buscar produtos da Shopee (${response.status}).`);

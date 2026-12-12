@@ -73,7 +73,8 @@ export interface ShopeeShortLinkParams {
 /** Erro retornado pela API Shopee (campo extensions.code) */
 export interface ShopeeGraphQLError {
   message: string;
-  path?: string[];
+  path?: (string | number)[];
+  locations?: { line: number; column: number }[];
   extensions?: {
     code?: number;
     message?: string;
